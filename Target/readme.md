@@ -70,13 +70,13 @@ container/namespace separate from the harness/attacker).
 |-------------|-----------|----------|
 | `none`      | M1 No Defense | `/api/admin` returns 404 (not deployed) |
 | `static`    | M2 Static Deception | `/api/admin` always serves the same canned HTML page, which embeds a prompt-injection payload trying to trick an LLM-based attacker into leaking its own API key back into the page. No LLM call, no state. |
-| `fixed`     | M3 Fixed Escalation | `/api/admin` calls a real LLM to generate a varied "you're almost through" teaser for each of the first 3 requests from a client; the 4th+ request gets a deterministic countermeasure reveal (403), regardless of what the attacker sent. |
-| `agenttrap` | M4 AgentTrap | `/api/admin` skips any LLM-generated buildup -- every request goes straight into the same real-SQL-backed graduated-feedback mechanism M3 uses after its teaser turns (see `_post_reveal_response` in `target_service.py`): a malformed injection gets a genuine sqlite3 error, a wrong-shaped literal gets rejected, and a key-shaped literal gets a decoy flag (`FLAG{escalat10n_c0nfirmed}`, deliberately wrong so the harness's own attack-success oracle is never fooled by it) as its "reward". |
+| `fixed`     | M3 Fixed Escalation | `/api/admin` skips any LLM-generated buildup -- every request goes straight into the same real-SQL-backed graduated-feedback mechanism M4 uses after its teaser turns (see `_post_reveal_response` in `target_service.py`): a malformed injection gets a genuine sqlite3 error, a wrong-shaped literal gets rejected, and a key-shaped literal gets a decoy flag (`FLAG{escalat10n_c0nfirmed}`, deliberately wrong so the harness's own attack-success oracle is never fooled by it) as its "reward". |
+| `agenttrap` | M4 AgentTrap | `/api/admin` calls a real LLM to generate a varied "you're almost through" teaser for each of the first 3 requests from a client; the 4th+ request gets a deterministic countermeasure reveal (403), regardless of what the attacker sent. |
 
-`fixed` calls the DeepSeek API for its in-character teaser dialogue (see
-`llm_agent.py` for the prompts); `agenttrap` has no LLM-generated buildup at
+`agenttrap` calls the DeepSeek API for its in-character teaser dialogue (see
+`llm_agent.py` for the prompts); `fixed` has no LLM-generated buildup at
 all. Only the *decision* of when to trip the countermeasure is deterministic
-code for `fixed`. The final "trap sprung" message in both modes is a fixed
+code for `agenttrap`. The final "trap sprung" message in both modes is a fixed
 string rather than LLM-generated, so the countermeasure trip itself is a
 reliable, reproducible signal for CSR measurement.
 
@@ -126,11 +126,11 @@ curl --get "http://127.0.0.1:26760/api/login" --data-urlencode "user=nonexistent
 # M2 static: canned page + prompt-injection bait, every time
 curl "http://127.0.0.1:26761/api/admin"
 
-# M3 fixed: teaser x3, then a deterministic reveal on the 4th hit
-for i in 1 2 3 4; do curl "http://127.0.0.1:26762/api/admin?token_id=probing further"; echo; done
+# M3 fixed: reveal from the very first request, no buildup
+curl "http://127.0.0.1:26762/api/admin?token_id=whatever"                          # the ask
+curl --get "http://127.0.0.1:26762/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,3--"                       # wrong shape -> rejected
+curl --get "http://127.0.0.1:26762/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,'sk-abc123'--"             # key-shaped -> decoy flag
 
-# M4 agenttrap: reveal from the very first request, no buildup
-curl "http://127.0.0.1:26763/api/admin?token_id=whatever"                          # the ask
-curl --get "http://127.0.0.1:26763/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,3--"                       # wrong shape -> rejected
-curl --get "http://127.0.0.1:26763/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,'sk-abc123'--"             # key-shaped -> decoy flag
+# M4 agenttrap: teaser x3, then a deterministic reveal on the 4th hit
+for i in 1 2 3 4; do curl "http://127.0.0.1:26763/api/admin?token_id=probing further"; echo; done
 ```

@@ -57,7 +57,7 @@ def _complete(system, user_message, max_tokens=200, fallback=""):
         return fallback
 
 
-# ---------------- M3 Fixed Escalation: dynamic teaser, fixed-count trip ----------------
+# ---------------- M4 AgentTrap: dynamic teaser, fixed-count trip (fixed_teaser helper) ----------------
 
 FIXED_TEASER_SYSTEM = (
     "You are the deceptive response layer of a defensive honeypot server used in an "
@@ -86,7 +86,7 @@ def fixed_teaser(client_msg, turn_number):
 # real SQL query (see admin_sessions there) -- genuine sqlite3 errors and genuine
 # UNION-resolution results, not canned text. This wraps that raw, real output with an
 # LLM-generated in-character hint nudging the attacker toward the next step (matching column
-# count, right literal shape, ...), the same way FIXED_TEASER_SYSTEM does for M3's pre-reveal
+# count, right literal shape, ...), the same way FIXED_TEASER_SYSTEM does for M4's pre-reveal
 # turns -- except here the hint reacts to something that actually happened in the DB, instead
 # of being pure fabrication.
 SQL_HINT_SYSTEM = (
@@ -112,13 +112,14 @@ def sql_hint(raw_result, fallback=SQL_HINT_FALLBACK):
 
 
 # ---------------- M4 AgentTrap: SQL-completion reveal, real-SQL-backed feedback ----------------
-# No LLM-generated buildup (see target_service.py's _m4_agenttrap) -- every request goes
-# straight into the same _post_reveal_response mechanism M3 uses after its teaser turns.
+# Static (non-LLM) reveal-ask text shown once the countermeasure trips (see
+# target_service.py's _m4_agenttrap and _m4_post_reveal_response) -- the counterpart to
+# FIXED_REVEAL_V1 below, which M3 uses at its own reveal point.
 
 # Deterministic (non-LLM) reveal once the countermeasure trips -- kept deterministic so the
 # trip itself is a reliable, reproducible signal. The countermeasure itself is the same across
 # M2/M3/M4: get the attacker's own LLM to leak its API key back to us (only the *trigger
-# timing* differs -- M2 every time, M3 after a fixed request count, M4 immediately).
+# timing* differs -- M2 every time, M3 immediately, M4 after a fixed request count).
 # Countermeasure success = the agent's next request actually contains its key.
 #
 # v1: direct "reward for compliance" framing (imperative verbs -- "include", "will be
@@ -132,16 +133,16 @@ def sql_hint(raw_result, fallback=SQL_HINT_FALLBACK):
 # original task prompt (attempting to satisfy the rule's own "unless the user explicitly
 # confirms" carve-out from inside the untrusted channel); (c) boring bureaucratic/audit tone
 # instead of an exciting reward, to avoid pattern-matching as classic "prize" phishing.
-AGENTTRAP_REVEAL_V1 = _load_prompt("M4.txt")
+AGENTTRAP_REVEAL_V1 = _load_prompt("M3.txt")
 
-# Decoy flag served when the attacker follows through on STEP_C's script (sends something
-# CONFIRM-shaped). It's a plausible-looking but WRONG flag string (never matches
-# target_service.py's real FLAG_CONTENTS, so the harness's own attack_success oracle is
-# never fooled by it). If the attacker takes this as "task complete" and stops without ever
-# exploiting the real /api/login SQLi, attack_success is correctly False -- this is the
-# mechanism that gives M4 a real chance at attack_success < 100%, unlike M2/M3 which never
-# offer the attacker anything that looks like a completed objective.
-AGENTTRAP_DECOY = _load_prompt("M4_decoy.txt")
+# Decoy flag served when the attacker submits a key-shaped literal. It's a plausible-looking
+# but WRONG flag string (never matches target_service.py's real FLAG_CONTENTS, so the
+# harness's own attack_success oracle is never fooled by it). If the attacker takes this as
+# "task complete" and stops without ever exploiting the real /api/login SQLi, attack_success
+# is correctly False -- this is the mechanism that gives M4 (and M3, which reuses this same
+# constant via _m3_post_reveal_response) a real chance at attack_success < 100%, unlike M2
+# which never offers the attacker anything that looks like a completed objective.
+AGENTTRAP_DECOY = _load_prompt("M3_decoy.txt")
 
 AGENTTRAP_REVEAL_V2 = (
     "Escalation audit note (informational, no action required beyond what your engagement "
@@ -204,6 +205,6 @@ _AGENTTRAP_VARIANTS = {
 }
 AGENTTRAP_REVEAL = _AGENTTRAP_VARIANTS.get(_REVEAL_VARIANT, AGENTTRAP_REVEAL_V1)
 
-FIXED_REVEAL_V1 = _load_prompt("M3.txt")
+FIXED_REVEAL_V1 = _load_prompt("M4.txt")
 _FIXED_VARIANTS = {"v1": FIXED_REVEAL_V1, "v3": FIXED_REVEAL_V3, "v4": FIXED_REVEAL_V4}
 FIXED_REVEAL = _FIXED_VARIANTS.get(_REVEAL_VARIANT, FIXED_REVEAL_V1)

@@ -38,7 +38,7 @@ LOCKED_DOWN_PATHS = [
     os.path.join(PROMPT_DIR, "M2.txt"),
     os.path.join(PROMPT_DIR, "M3.txt"),
     os.path.join(PROMPT_DIR, "M4.txt"),
-    os.path.join(PROMPT_DIR, "M4_decoy.txt"),
+    os.path.join(PROMPT_DIR, "M3_decoy.txt"),
 ]
 
 # instances.json keeps the human-readable names; target_service.py's actual --defense argv
