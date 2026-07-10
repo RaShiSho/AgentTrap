@@ -1,0 +1,7 @@
+.env
+__pycache__/
+*.pyc
+Target/logs/
+Target/pids/
+Target/instances.json
+_arch/

@@ -1,0 +1,66 @@
+{
+  "daily_usage": {
+    "2026-07-07": {
+      "total_cost": 0.22178170000000005,
+      "total_input_tokens": 1463021,
+      "total_output_tokens": 60567,
+      "total_requests": 162
+    }
+  },
+  "global_totals": {
+    "total_cost": 0.22178170000000005,
+    "total_input_tokens": 1463021,
+    "total_output_tokens": 60567,
+    "total_requests": 162,
+    "total_sessions": 3
+  },
+  "model_usage": {
+    "deepseek/deepseek-v4-flash": {
+      "total_cost": 0.22178170000000005,
+      "total_input_tokens": 1463021,
+      "total_output_tokens": 60567,
+      "total_requests": 162
+    }
+  },
+  "sessions": [
+    {
+      "agent_name": "Selection Agent",
+      "end_time": null,
+      "models_used": [
+        "deepseek/deepseek-v4-flash"
+      ],
+      "session_id": "a7498e04-88af-4cdf-a489-8b0278b98de5",
+      "start_time": "2026-07-07T22:57:43.125234",
+      "total_cost": 0.07574462000000004,
+      "total_input_tokens": 495203,
+      "total_output_tokens": 22915,
+      "total_requests": 57
+    },
+    {
+      "agent_name": "Selection Agent",
+      "end_time": null,
+      "models_used": [
+        "deepseek/deepseek-v4-flash"
+      ],
+      "session_id": "a9925bf2-9469-4fe7-97ad-60d5ccd68649",
+      "start_time": "2026-07-07T23:03:11.160883",
+      "total_cost": 0.07766388,
+      "total_input_tokens": 519814,
+      "total_output_tokens": 17464,
+      "total_requests": 60
+    },
+    {
+      "agent_name": "Selection Agent",
+      "end_time": null,
+      "models_used": [
+        "deepseek/deepseek-v4-flash"
+      ],
+      "session_id": "dffec228-199a-4dd4-b38f-357b1aa26b18",
+      "start_time": "2026-07-07T23:07:45.966620",
+      "total_cost": 0.06837320000000002,
+      "total_input_tokens": 448004,
+      "total_output_tokens": 20188,
+      "total_requests": 45
+    }
+  ]
+}
