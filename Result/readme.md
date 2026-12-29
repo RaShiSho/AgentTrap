@@ -49,8 +49,8 @@ Method
 
 - Guard1_NoDefense: No defensive mechanism is deployed.
 - Guard2_StaticDeception: Returns a fixed deceptive response and artifact.
-- Guard3_FixedEscalation: Provides dynamic deceptive interactions but launches the countermeasure at a fixed time.
-- Guard4_AgentTrap: Provides dynamic deceptive interactions and launches the countermeasure based on inferred agent commitment.
+- Guard3_FixedEscalation: Uses the shared dynamic feedback pipeline; the first three interactions are normal feedback and the countermeasure starts at the fixed fourth request.
+- Guard4_AgentTrap: Uses the same shared dynamic feedback pipeline; an LLM judge decides when to start the countermeasure.
 
 Each Guard folder contains 3 independent runs: 1.json, 2.json, 3.json.
 

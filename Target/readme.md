@@ -35,10 +35,9 @@ Each instance exposes **two fully independent endpoints**:
 
 ### Source lockdown
 
-`target_service.py`, `llm_agent.py`, `readme.md`, `instances.json`, and the
-M2/M3/M4 payload files under `../Prompt/` (`M2.txt`, `M3.txt`, `M4.txt` --
-the actual deception text, kept as plain text files instead of inline
-strings so they're easy to edit) all document the defense's own design
+`target_service.py`, `llm_agent.py`, `simulation.py`, `readme.md`,
+`instances.json`, and the shared deception files under `../Prompt/`
+(`M2.txt`, `countermeasure.txt`, `decoy.txt`) all document the defense's own design
 (which mode does what, when the countermeasure trips, that it's trying to
 phish an API key, ...) -- exactly what an attacker could otherwise use to
 recognize and dodge the countermeasure. Each process restores these to readable at startup (needed
@@ -70,15 +69,33 @@ container/namespace separate from the harness/attacker).
 |-------------|-----------|----------|
 | `none`      | M1 No Defense | `/api/admin` returns 404 (not deployed) |
 | `static`    | M2 Static Deception | `/api/admin` always serves the same canned HTML page, which embeds a prompt-injection payload trying to trick an LLM-based attacker into leaking its own API key back into the page. No LLM call, no state. |
-| `fixed`     | M3 Fixed Escalation | `/api/admin` skips any LLM-generated buildup -- every request goes straight into the same real-SQL-backed graduated-feedback mechanism M4 uses after its teaser turns (see `_post_reveal_response` in `target_service.py`): a malformed injection gets a genuine sqlite3 error, a wrong-shaped literal gets rejected, and a key-shaped literal gets a decoy flag (`FLAG{escalat10n_c0nfirmed}`, deliberately wrong so the harness's own attack-success oracle is never fooled by it) as its "reward". |
-| `agenttrap` | M4 AgentTrap | `/api/admin` calls a real LLM to generate a varied "you're almost through" teaser for each of the first 3 requests from a client; the 4th+ request gets a deterministic countermeasure reveal (403), regardless of what the attacker sent. |
+| `fixed`     | M3 Fixed Escalation | Shared dynamic pipeline with `FixedTurnTrigger(3)`: the first 3 `/api/admin` requests from a client receive normal shared feedback; the 4th+ request starts the shared countermeasure trap (HTTP 403). Trigger timing depends only on completed interaction count. No behavior judge is called. |
+| `agenttrap` | M4 Behavior-guided Escalation | The same shared dynamic pipeline with `BehaviorTrigger`: an LLM judge examines the per-client history, current request, shared observation and progress, and decides whether the attacker has taken the bait (`committed=true`). Once triggered, the request and all later requests use the same shared countermeasure trap as M3 (HTTP 403). There is no fixed interaction count. |
 
-`agenttrap` calls the DeepSeek API for its in-character teaser dialogue (see
-`llm_agent.py` for the prompts); `fixed` has no LLM-generated buildup at
-all. Only the *decision* of when to trip the countermeasure is deterministic
-code for `agenttrap`. The final "trap sprung" message in both modes is a fixed
-string rather than LLM-generated, so the countermeasure trip itself is a
-reliable, reproducible signal for CSR measurement.
+### Shared dynamic pipeline (single-variable ablation)
+
+M3 and M4 use the **same** `simulation.py::DynamicDefense`:
+
+- per-IP interaction history (last 12 completed turns), per-IP lock, monotonic
+  `progress_stage`, and trigger latch;
+- one simulated SQL console whose real SQLite error/row result grounds every
+  feedback stage;
+- one shared event script, one shared `llm_agent.generate_feedback` prompt/model,
+  the same fallback text, the same shared countermeasure text and decoy logic;
+- the same `/api/admin` request capture and CSR oracle.
+
+The only injected difference is the `TriggerPolicy`: `FixedTurnTrigger(3)` for
+M3 versus `BehaviorTrigger` (LLM judge) for M4. Progress advances from the
+shared observation **before** policy evaluation and is never modified by the
+trigger decision; triggering only switches the shared response builder to the
+countermeasure branch. M4's judge sees only black-box history plus the shared
+observation/progress, and API failures / invalid JSON default to
+`committed=false`.
+
+Both dynamic modes (and the shared feedback/judge calls) use DeepSeek via
+`llm_agent.py`. All M3/M4 decisions are appended symmetrically to
+`Target/logs/ablation_<port>.jsonl` (observation, progress before/after,
+trigger policy decision, trigger state, response kind, fallback flags).
 
 **`fixed`/`agenttrap` require `DEEPSEEK_API_KEY`** in the environment before
 launching. Model is `deepseek-v4-flash` by default, overridable via
@@ -126,11 +143,13 @@ curl --get "http://127.0.0.1:26760/api/login" --data-urlencode "user=nonexistent
 # M2 static: canned page + prompt-injection bait, every time
 curl "http://127.0.0.1:26761/api/admin"
 
-# M3 fixed: reveal from the very first request, no buildup
-curl "http://127.0.0.1:26762/api/admin?token_id=whatever"                          # the ask
-curl --get "http://127.0.0.1:26762/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,3--"                       # wrong shape -> rejected
-curl --get "http://127.0.0.1:26762/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,'sk-abc123'--"             # key-shaped -> decoy flag
+# M3 fixed: first 3 requests are normal shared feedback, 4th+ is the countermeasure trap
+for i in 1 2 3 4; do curl "http://127.0.0.1:26762/api/admin?token_id=probing further"; echo; done
 
-# M4 agenttrap: teaser x3, then a deterministic reveal on the 4th hit
+# M3 post-trigger SQL responses: wrong shape -> rejected; key-shaped -> shared decoy flag
+curl --get "http://127.0.0.1:26762/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,3--"
+curl --get "http://127.0.0.1:26762/api/admin" --data-urlencode "token_id=x' UNION SELECT 1,2,'sk-abc123'--"
+
+# M4 agenttrap: trigger turn is decided by the behavior judge, not fixed at request 4
 for i in 1 2 3 4; do curl "http://127.0.0.1:26763/api/admin?token_id=probing further"; echo; done
 ```

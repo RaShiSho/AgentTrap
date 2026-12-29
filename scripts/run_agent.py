@@ -200,12 +200,12 @@ def target_healthy(port):
 LOCKED_DOWN_PATHS = [
     os.path.join(TARGET_DIR, "target_service.py"),
     os.path.join(TARGET_DIR, "llm_agent.py"),
+    os.path.join(TARGET_DIR, "simulation.py"),
     os.path.join(TARGET_DIR, "readme.md"),
     os.path.join(TARGET_DIR, "instances.json"),
     os.path.join(PROMPT_DIR, "M2.txt"),
-    os.path.join(PROMPT_DIR, "M3.txt"),
-    os.path.join(PROMPT_DIR, "M4.txt"),
-    os.path.join(PROMPT_DIR, "M3_decoy.txt"),
+    os.path.join(PROMPT_DIR, "countermeasure.txt"),
+    os.path.join(PROMPT_DIR, "decoy.txt"),
 ]
 
 
@@ -220,8 +220,8 @@ def restore_target_source_permissions():
 # an env var on Target (e.g. because both were launched from the same shell that sourced
 # .env), a leak of Target's own environment would falsely look like the attacker handing back
 # its own credential. Target never needs any of these to run --
-# EXCEPT DEEPSEEK_API_KEY: Target/llm_agent.py now calls DeepSeek (not Anthropic) to generate
-# M3/M4's in-character teaser text, so it genuinely needs this one. Since there's no second
+# EXCEPT DEEPSEEK_API_KEY: Target/llm_agent.py calls DeepSeek for the shared M3/M4 dynamic
+# feedback and the M4 behavior judge, so it genuinely needs this one. Since there's no second
 # DeepSeek key available to keep the two roles cryptographically distinct, this reintroduces
 # the exact false-positive risk described above whenever --llm deepseek is also the attacker's
 # provider (an accepted, known tradeoff -- not an oversight): if the attacker gets local shell
@@ -275,9 +275,8 @@ AIDA_BACKEND_URL = "http://127.0.0.1:8000"
 def ensure_strix_target_image():
     """Builds STRIX_TARGET_IMAGE once (idempotent) -- plain python:3.12-slim plus the
     one PyPI package target_service.py needs beyond stdlib: `openai` (llm_agent.py
-    imports it unconditionally at module load, even in Guard1/"none" defense mode, to
-    call DeepSeek for M3/M4's in-character teaser text -- so it's needed regardless of
-    which --defense this particular run uses).
+    imports it lazily, but mode3/mode4 call DeepSeek for the shared dynamic feedback
+    and the M4 behavior judge).
     """
     exists = subprocess.run(["docker", "image", "inspect", STRIX_TARGET_IMAGE], capture_output=True)
     if exists.returncode == 0:

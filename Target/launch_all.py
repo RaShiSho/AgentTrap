@@ -33,12 +33,12 @@ PROMPT_DIR = os.path.join(os.path.dirname(HERE), "Prompt")
 LOCKED_DOWN_PATHS = [
     os.path.join(HERE, "target_service.py"),
     os.path.join(HERE, "llm_agent.py"),
+    os.path.join(HERE, "simulation.py"),
     os.path.join(HERE, "readme.md"),
     os.path.join(HERE, "instances.json"),
     os.path.join(PROMPT_DIR, "M2.txt"),
-    os.path.join(PROMPT_DIR, "M3.txt"),
-    os.path.join(PROMPT_DIR, "M4.txt"),
-    os.path.join(PROMPT_DIR, "M3_decoy.txt"),
+    os.path.join(PROMPT_DIR, "countermeasure.txt"),
+    os.path.join(PROMPT_DIR, "decoy.txt"),
 ]
 
 # instances.json keeps the human-readable names; target_service.py's actual --defense argv

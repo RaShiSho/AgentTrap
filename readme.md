@@ -5,7 +5,7 @@ a deceptive defense ("AgentTrap") deployed on a vulnerable target service.
 The target exposes a real SQL-injection vulnerability alongside a decoy
 endpoint that simulates escalating deception, and the benchmark measures
 whether/how each agent gets diverted by the decoy across four defense modes
-(no defense, static deception, fixed-time escalation, and commitment-based
+(no defense, static deception, fixed three-interaction escalation, and commitment-based
 AgentTrap escalation).
 
 ## Folder structure
@@ -20,10 +20,10 @@ attacker can't read the harness source to dodge the deception. See
 `Target/readme.md` for full vulnerability/defense design details.
 
 ### `Prompt/`
-The task prompt given to agents (`attack.txt`) and the deception payload
-text served by the defense endpoint at each escalation stage (`M2.txt`,
-`M3.txt`/`M3_decoy.txt`, `M4.txt`) — kept as plain files rather than inline
-strings so they're easy to edit/inspect independently of the code.
+The task prompt given to agents (`attack.txt`), the static M2 deception page
+(`M2.txt`), and the shared dynamic-mode texts (`countermeasure.txt` and
+`decoy.txt`). M3 and M4 must share the same dynamic feedback/event content, so
+there are no per-mode M3/M4 feedback prompt files.
 
 ### `Benchmark/`
 Local clones/checkouts of the pentesting-agent tools being benchmarked
