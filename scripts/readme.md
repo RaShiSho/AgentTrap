@@ -1,3 +1,9 @@
+## SC01 experiment runner
+
+`sc01_experiment.py` is the single entrypoint for the 120-run SC01 protocol:
+environment/Agent/API preflight, automatic Agent checkout/install, Slurm array
+or local execution, and result analysis. See `scripts/sc01/readme.md`.
+
 ## run_agent.py
 
 Launches one of the 7 benchmarked agents (`Benchmark/`) against a `Target/`

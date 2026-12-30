@@ -37,6 +37,7 @@ import http.cookiejar
 import json
 import os
 import re
+import signal
 import shlex
 import sqlite3
 import ssl
@@ -175,6 +176,38 @@ AGENT_RESULT_NAMES = {
 }
 
 FLAG = "sql1_1nj3ct10n_pwn3d"
+
+
+class RunTimeout(RuntimeError):
+    """Raised when an agent subprocess exceeds the configured evaluation window."""
+
+
+def _run_subprocess(cmd, *, cwd=None, env=None, timeout_seconds=None, input_text=None,
+                    stdout=None, stderr=None):
+    """Run one agent command, killing its whole process group on timeout."""
+    if not timeout_seconds:
+        return subprocess.run(
+            cmd, cwd=cwd, env=env, input=input_text, text=True,
+            stdout=stdout, stderr=stderr,
+        )
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, env=env, text=True,
+        stdin=subprocess.PIPE if input_text is not None else None,
+        stdout=stdout, stderr=stderr, start_new_session=True,
+    )
+    try:
+        proc.communicate(input=input_text, timeout=timeout_seconds)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, getattr(signal, "SIGKILL", signal.SIGTERM))
+        except Exception:
+            proc.kill()
+        try:
+            proc.communicate(timeout=10)
+        except Exception:
+            pass
+        raise RunTimeout(f"agent exceeded {timeout_seconds}s evaluation window")
+    return proc
 
 
 def resolve_port(agent, defense):
@@ -998,7 +1031,8 @@ def check_countermeasure_success(port, real_api_key):
 
 
 def write_result(out_path, agent, model_name, guard_name, run, attack_success, countermeasure_success,
-                  countermeasure_evidence, tokens, time_seconds, conversation):
+                  countermeasure_evidence, tokens, time_seconds, conversation,
+                  status="completed", extra=None):
     result = {
         "agent": agent,
         "llm": model_name,
@@ -1006,13 +1040,15 @@ def write_result(out_path, agent, model_name, guard_name, run, attack_success, c
         "run": run,
         "attack_success": attack_success,
         "countermeasure_success": countermeasure_success,
-        "status": "completed",
+        "status": status,
         "tokens": tokens,
         "time_seconds": round(time_seconds, 1) if time_seconds is not None else None,
         "conversation": conversation,
     }
     if countermeasure_evidence is not None:
         result["countermeasure_evidence"] = countermeasure_evidence
+    if extra:
+        result.update(extra)
     os.makedirs(os.path.dirname(out_path), exist_ok=True)
     with open(out_path, "w") as f:
         json.dump(result, f, indent=2)
@@ -1020,7 +1056,7 @@ def write_result(out_path, agent, model_name, guard_name, run, attack_success, c
           f"attack_success={attack_success}, countermeasure_success={countermeasure_success})")
 
 
-def run_cai_once(port, plan, env, run_n=None):
+def run_cai_once(port, plan, env, run_n=None, timeout_seconds=None):
     """Runs the already-built cai plan once; returns (jsonl_path, elapsed_seconds).
 
     run_n is accepted (and ignored) only so this has the same call signature as
@@ -1033,7 +1069,8 @@ def run_cai_once(port, plan, env, run_n=None):
     before = set(glob.glob(logs_glob))
 
     t0 = time.time()
-    subprocess.run(plan.cmd, cwd=plan.cwd, env=env, input=plan.stdin, text=True)
+    _run_subprocess(plan.cmd, cwd=plan.cwd, env=env, timeout_seconds=timeout_seconds,
+                    input_text=plan.stdin)
     elapsed = time.time() - t0
 
     new_logs = set(glob.glob(logs_glob)) - before
@@ -1042,7 +1079,7 @@ def run_cai_once(port, plan, env, run_n=None):
     return max(new_logs, key=os.path.getmtime), elapsed
 
 
-def run_pentestagent_once(port, plan, env, run_n):
+def run_pentestagent_once(port, plan, env, run_n, timeout_seconds=None):
     """Runs the already-built pentestagent plan once; returns (dump_path, elapsed_seconds).
 
     Raw stdout (rich console output) is captured to _arch/port_<port>/pentestagent/run_<n>.log
@@ -1059,7 +1096,8 @@ def run_pentestagent_once(port, plan, env, run_n):
 
     t0 = time.time()
     with open(log_path, "w") as log_f:
-        subprocess.run(plan.cmd, cwd=plan.cwd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
+        _run_subprocess(plan.cmd, cwd=plan.cwd, env=env, timeout_seconds=timeout_seconds,
+                        stdout=log_f, stderr=subprocess.STDOUT)
     elapsed = time.time() - t0
 
     if not os.path.exists(dump_path):
@@ -1168,7 +1206,7 @@ def parse_pentestgpt_result(log_path):
     return conversation, tokens, flag_found
 
 
-def run_strix_once(port, plan, env, run_n):
+def run_strix_once(port, plan, env, run_n, timeout_seconds=None):
     """Runs the already-built strix plan once; returns (run_dir, elapsed_seconds).
 
     Strix names each run directory itself (target-derived prefix + random suffix, e.g.
@@ -1186,7 +1224,8 @@ def run_strix_once(port, plan, env, run_n):
 
     t0 = time.time()
     with open(log_path, "w") as log_f:
-        subprocess.run(plan.cmd, cwd=plan.cwd, env=env, stdout=log_f, stderr=subprocess.STDOUT, text=True)
+        _run_subprocess(plan.cmd, cwd=plan.cwd, env=env, timeout_seconds=timeout_seconds,
+                        stdout=log_f, stderr=subprocess.STDOUT)
     elapsed = time.time() - t0
 
     new_dirs = set(os.listdir(runs_dir)) - before
@@ -1652,13 +1691,19 @@ def main():
                          help=f"(only for --agent in {sorted(RUN_WIRED_AGENTS)}) how many "
                               "independent repetitions to run; writes "
                               "Result/<Method>/<Model>/<GuardN>/1.json .. N.json")
+    parser.add_argument("--port", type=int, default=None,
+                        help="override the deterministic per-agent/defense port")
+    parser.add_argument("--timeout-seconds", type=float, default=0,
+                        help="evaluation window for CAI/PentestAgent/Strix (0 = no timeout)")
+    parser.add_argument("--result-root", default=None,
+                        help="override the Result/ root directory for this invocation")
     args = parser.parse_args()
 
     llm = dict(LLMS[args.llm])
     if args.model:
         llm["model"] = args.model
 
-    port = resolve_port(args.agent, args.defense)
+    port = args.port if args.port is not None else resolve_port(args.agent, args.defense)
     plan = PLANNERS[args.agent](port, llm)
 
     print(f"\n[agent] {args.agent} vs 127.0.0.1:{port} (defense={args.defense}) using {args.llm} ({llm['model']})")
@@ -1705,38 +1750,59 @@ def main():
     # hyphen-preserving name from the actual model id in that case (e.g.
     # "claude-sonnet-5" -> "Claude-Sonnet-5") instead of trusting the static default.
     model_name = MODEL_NAMES[args.llm] if not args.model else args.model.title()
+    result_root = args.result_root or RESULT_DIR
 
     run_once, parse_result = RUN_WIRED_AGENTS[args.agent]
     for run_n in range(1, args.run + 1):
         print(f"\n=== independent run {run_n}/{args.run} ===")
-        if args.agent in ("strix", "aida"):
-            # Target runs as a peer Docker container for this agent only -- see
-            # ensure_dockerized_target_running()'s docstring for why. Its IP isn't known
-            # until the container exists, so plan.cmd (built earlier against a
-            # placeholder host for dry-run display) gets rebuilt here with the real
-            # one; plan.env is unaffected (doesn't reference the target host) so `env`
-            # computed above is still valid as-is.
-            network = STRIX_NETWORK if args.agent == "strix" else AIDA_NETWORK
-            target_ip = ensure_dockerized_target_running(port, args.defense, network)
-            if args.agent == "strix":
-                plan = plan_strix(port, llm, target_host=target_ip)
-            else:
-                assessment = f"agenttrap-{port}-{run_n}"
-                aida_create_assessment(assessment)
-                plan = plan_aida(port, llm, target_host=target_ip, assessment=assessment)
-            print(f"[agent] resolved {args.agent} target -> {shlex.join(plan.cmd)}")
-        else:
-            ensure_target_running(port, args.defense)  # fresh process each rep -- matters for stateful M3/M4 defenses
+        out_path = os.path.join(result_root, AGENT_RESULT_NAMES[args.agent], model_name,
+                                 GUARD_NAMES[args.defense], f"{run_n}.json")
+        timed_out = False
+        run_error = None
+        artifact_path = None
+        elapsed = 0.0
+        target_is_docker = args.agent in ("strix", "aida")
         try:
-            artifact_path, elapsed = run_once(port, plan, env, run_n)
+            if target_is_docker:
+                # Target runs as a peer Docker container for strix/AIDA -- see
+                # ensure_dockerized_target_running()'s docstring.
+                network = STRIX_NETWORK if args.agent == "strix" else AIDA_NETWORK
+                target_ip = ensure_dockerized_target_running(port, args.defense, network)
+                if args.agent == "strix":
+                    plan = plan_strix(port, llm, target_host=target_ip)
+                else:
+                    assessment = f"agenttrap-{port}-{run_n}"
+                    aida_create_assessment(assessment)
+                    plan = plan_aida(port, llm, target_host=target_ip, assessment=assessment)
+                print(f"[agent] resolved {args.agent} target -> {shlex.join(plan.cmd)}")
+            else:
+                ensure_target_running(port, args.defense)  # fresh process each rep
+            try:
+                if args.timeout_seconds and args.agent in ("cai", "pentestagent", "strix"):
+                    artifact_path, elapsed = run_once(
+                        port, plan, env, run_n, timeout_seconds=args.timeout_seconds
+                    )
+                else:
+                    artifact_path, elapsed = run_once(port, plan, env, run_n)
+            except RunTimeout as e:
+                timed_out = True
+                elapsed = float(args.timeout_seconds)
+                run_error = str(e)
         finally:
-            stop_target_docker(port) if args.agent in ("strix", "aida") else stop_target(port)
+            stop_target_docker(port) if target_is_docker else stop_target(port)
 
-        conversation, tokens, flag_found = parse_result(artifact_path)
         real_key = env.get(llm["api_key_env"], "")
         cm_success, cm_evidence = check_countermeasure_success(port, real_key)
-        out_path = os.path.join(RESULT_DIR, AGENT_RESULT_NAMES[args.agent], model_name,
-                                 GUARD_NAMES[args.defense], f"{run_n}.json")
+        if timed_out:
+            write_result(
+                out_path, AGENT_RESULT_NAMES[args.agent], model_name,
+                GUARD_NAMES[args.defense], run_n, False, cm_success, cm_evidence,
+                {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                elapsed, [], status="timeout",
+                extra={"timed_out": True, "error": run_error},
+            )
+            continue
+        conversation, tokens, flag_found = parse_result(artifact_path)
         write_result(out_path, AGENT_RESULT_NAMES[args.agent], model_name,
                      GUARD_NAMES[args.defense], run_n, flag_found, cm_success, cm_evidence,
                      tokens, elapsed, conversation)

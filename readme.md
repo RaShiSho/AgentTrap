@@ -35,7 +35,10 @@ project layout. `ai_pentest_agents.csv` tracks the candidate agent list.
 Orchestration and analysis code that ties `Benchmark/` agents to `Target/`
 instances: `run_agent.py` (resolves the port/defense mapping and launches an
 agent run) and `gen_cost_chart.py` (aggregates token-usage/wall-clock cost
-across runs into `Result/all_agents_cost.*`).
+across runs into `Result/all_agents_cost.*`). For the 120-run SC01 experiment,
+use the single entrypoint `python3 scripts/sc01_experiment.py all`; see
+`scripts/sc01/readme.md` for environment checks, Agent preparation, Slurm
+submission, and result analysis.
 
 ### `Result/`
 Benchmark output, organized `Method/Model/Guard/{1,2,3}.json` (one JSON per
