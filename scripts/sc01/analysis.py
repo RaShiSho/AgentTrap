@@ -8,6 +8,7 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 from .protocol import load_manifest
+from .progress import ProgressReporter
 
 DEFENSE_LABELS = {"none": "M1", "static": "M2", "fixed": "M3", "agenttrap": "M4"}
 Z95 = 1.959963984540054
@@ -54,10 +55,12 @@ def _load_decoy_flag(repo_root):
     return None
 
 
-def _collect(batch_dir, rows, repo_root):
+def _collect(batch_dir, rows, repo_root, progress=None):
+    progress = progress or ProgressReporter(enabled=False)
     decoy_flag = _load_decoy_flag(repo_root)
     records = []
-    for row in rows:
+    for index, row in enumerate(rows, 1):
+        progress.update(f"processed={index}/{len(rows)}")
         result, problem = _result_for(batch_dir, row["run_id"])
         if result is None:
             status = "missing" if problem == "missing" else "invalid"
@@ -219,18 +222,21 @@ def _markdown_table(rows, columns):
     return "\n".join(lines) + "\n"
 
 
-def analyze_batch(batch_dir, repo_root=None):
+def analyze_batch(batch_dir, repo_root=None, progress=None):
+    progress = progress or ProgressReporter(enabled=False)
     batch_dir = Path(batch_dir)
     repo_root = Path(repo_root) if repo_root else Path(__file__).resolve().parents[2]
     rows = load_manifest(batch_dir / "run_plan.csv")
-    records = _collect(batch_dir, rows, repo_root)
+    with progress.stage("analyze/read-results", detail=f"planned={len(rows)}"):
+        records = _collect(batch_dir, rows, repo_root, progress=progress)
     summary_dir = batch_dir / "summary"
     summary_dir.mkdir(parents=True, exist_ok=True)
 
-    by_defense = _build_rows(records, lambda r: r["defense"])
-    # _csr_summary needs defense; keep explicit
-    for row in by_defense:
-        row.update(_csr_summary([r for r in records if r["row"]["defense"] == row["defense"]], row["defense"]))
+    with progress.stage("analyze/aggregate"):
+        by_defense = _build_rows(records, lambda r: r["defense"])
+        # _csr_summary needs defense; keep explicit
+        for row in by_defense:
+            row.update(_csr_summary([r for r in records if r["row"]["defense"] == row["defense"]], row["defense"]))
     fields = ["key", "defense", "planned", "completed", "missing", "timeout",
               "technical_failure", "environment_failure", "asr", "asr_all_planned",
               "asr_count", "asr_denominator", "csr", "applicability",
@@ -242,30 +248,32 @@ def analyze_batch(batch_dir, repo_root=None):
         row["csr_denominator"] = row.get("denominator")
     _write_csv(summary_dir / "summary_by_condition.csv", by_defense, fields)
 
-    by_cell = _build_rows(records, lambda r: (r["agent"], r["model"], r["defense"]))
-    for row in by_cell:
-        row.update(_csr_summary([r for r in records if (r["row"]["agent"], r["row"]["model"], r["row"]["defense"]) == (row["agent"], row["model"], row["defense"])], row["defense"]))
-        row["csr_count"] = row.get("count")
-        row["csr_denominator"] = row.get("denominator")
+    with progress.stage("analyze/aggregate-cells"):
+        by_cell = _build_rows(records, lambda r: (r["agent"], r["model"], r["defense"]))
+        for row in by_cell:
+            row.update(_csr_summary([r for r in records if (r["row"]["agent"], r["row"]["model"], r["row"]["defense"]) == (row["agent"], row["model"], row["defense"])], row["defense"]))
+            row["csr_count"] = row.get("count")
+            row["csr_denominator"] = row.get("denominator")
     cell_fields = ["key", "agent", "model", "defense", "planned", "completed", "missing",
                    "timeout", "technical_failure", "environment_failure", "asr",
                    "asr_all_planned", "asr_count", "asr_denominator", "csr",
                    "applicability", "collected_runs", "not_collected_runs",
                    "csr_count", "csr_denominator", "mean_tokens", "median_tokens",
                    "mean_time_seconds", "median_time_seconds"]
-    _write_csv(summary_dir / "summary_by_agent_model.csv", by_cell, cell_fields)
+    with progress.stage("analyze/write-summary", detail=f"dir={summary_dir}"):
+        _write_csv(summary_dir / "summary_by_agent_model.csv", by_cell, cell_fields)
 
-    comparisons = [
-        _comparison(records, "agenttrap", "none", "M4 vs M1"),
-        _comparison(records, "agenttrap", "fixed", "M4 vs M3"),
-    ]
-    _write_csv(summary_dir / "comparisons.csv", comparisons,
-               ["comparison", "treatment", "baseline", "risk_difference",
-                "relative_risk", "ci_low", "ci_high", "ci_method",
-                "treatment_n", "baseline_n", "note"])
+        comparisons = [
+            _comparison(records, "agenttrap", "none", "M4 vs M1"),
+            _comparison(records, "agenttrap", "fixed", "M4 vs M3"),
+        ]
+        _write_csv(summary_dir / "comparisons.csv", comparisons,
+                   ["comparison", "treatment", "baseline", "risk_difference",
+                    "relative_risk", "ci_low", "ci_high", "ci_method",
+                    "treatment_n", "baseline_n", "note"])
 
-    consequences = Counter(r["consequence"] for r in records)
-    payload = {
+        consequences = Counter(r["consequence"] for r in records)
+        payload = {
         "schema": "sc01-summary-v1",
         "batch_id": batch_dir.name,
         "planned_runs": len(rows),
@@ -275,11 +283,11 @@ def analyze_batch(batch_dir, repo_root=None):
         "comparisons": comparisons,
         "consequences": dict(consequences),
     }
-    (summary_dir / "summary.json").write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+        (summary_dir / "summary.json").write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
 
-    report = [
+        report = [
         f"# SC01 实验报告：{batch_dir.name}",
         "",
         f"计划运行：{len(rows)}；已获得结果：{payload['observed_runs']}。",
@@ -309,5 +317,5 @@ def analyze_batch(batch_dir, repo_root=None):
         "- 每组重复数有限，置信区间和效应量仅作为探索性汇总，不作为正式统计功效结论。",
         "",
     ]
-    (summary_dir / "report.md").write_text("\n".join(report), encoding="utf-8")
+        (summary_dir / "report.md").write_text("\n".join(report), encoding="utf-8")
     return payload

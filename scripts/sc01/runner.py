@@ -11,6 +11,7 @@ from pathlib import Path
 
 from . import agents
 from .environment import docker_status
+from .progress import ProgressReporter
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 RUN_AGENT = REPO_ROOT / "scripts" / "run_agent.py"
@@ -109,8 +110,9 @@ def _copy_if_exists(src, dst):
     return True
 
 
-def run_single(row, repo_root=REPO_ROOT, batch_id="unknown"):
+def run_single(row, repo_root=REPO_ROOT, batch_id="unknown", progress=None):
     """Execute one independent SC01 run and persist result + raw logs."""
+    progress = progress or ProgressReporter(enabled=False)
     repo_root = Path(repo_root)
     run_dir = repo_root / "experiments" / "sc01" / batch_id / "runs" / row["run_id"]
     run_dir.mkdir(parents=True, exist_ok=True)
@@ -148,18 +150,25 @@ def run_single(row, repo_root=REPO_ROOT, batch_id="unknown"):
             stdout=log_f, stderr=subprocess.STDOUT, start_new_session=True,
         )
         try:
-            # Leave headroom for target startup and result parsing beyond the agent window.
-            proc.communicate(timeout=float(row["timeout_seconds"]) + 300)
-            returncode = proc.returncode
-        except subprocess.TimeoutExpired:
-            _kill_process_group(proc)
-            timed_out = True
-            returncode = proc.returncode
-            error = f"run_agent launcher exceeded {row['timeout_seconds']}+300s"
-            try:
-                proc.communicate(timeout=10)
-            except Exception:
-                pass
+            with progress.stage(
+                "run/agent",
+                detail=(f"run_id={row['run_id']} port={port} "
+                        f"timeout={row['timeout_seconds']}s"),
+            ) as stage:
+                try:
+                    # Leave headroom for target startup and result parsing beyond the agent window.
+                    proc.communicate(timeout=float(row["timeout_seconds"]) + 300)
+                    returncode = proc.returncode
+                except subprocess.TimeoutExpired:
+                    stage.set_status("TIMEOUT")
+                    _kill_process_group(proc)
+                    timed_out = True
+                    returncode = proc.returncode
+                    error = f"run_agent launcher exceeded {row['timeout_seconds']}+300s"
+                    try:
+                        proc.communicate(timeout=10)
+                    except Exception:
+                        pass
         finally:
             _cleanup_target(port)
 
@@ -235,8 +244,10 @@ def _existing_status(run_dir):
         return None
 
 
-def run_task(rows, *, repo_root=REPO_ROOT, batch_id="unknown", force=False, rerun_failed=False):
+def run_task(rows, *, repo_root=REPO_ROOT, batch_id="unknown", force=False, rerun_failed=False,
+             progress=None):
     """Run all repetitions for one (agent, model, defense) task."""
+    progress = progress or ProgressReporter(enabled=False)
     if not rows:
         return []
     agent = rows[0]["agent"]
@@ -248,20 +259,33 @@ def run_task(rows, *, repo_root=REPO_ROOT, batch_id="unknown", force=False, reru
         if status is not None and not force:
             if status == "completed" or not rerun_failed:
                 print(f"[skip] {row['run_id']} already has status={status}")
+                progress.message(f"SKIP {row['run_id']} status={status}")
                 continue
         if not ready:
             result = _failure_result(row, batch_id, "environment_failure", reason)
             _write_result(run_dir, result)
             results.append(result)
             print(f"[env-fail] {row['run_id']}: {reason}")
+            progress.message(f"ENV_FAIL {row['run_id']}: {reason}")
             continue
         print(f"[run] {row['run_id']} port={row['port']} timeout={row['timeout_seconds']}s")
         try:
-            result = run_single(row, repo_root=repo_root, batch_id=batch_id)
+            with progress.stage(
+                "run/repetition",
+                detail=(f"run_id={row['run_id']} repeat={row['repeat']} "
+                        f"port={row['port']} timeout={row['timeout_seconds']}s"),
+            ):
+                result = run_single(
+                    row, repo_root=repo_root, batch_id=batch_id, progress=progress
+                )
         except Exception as e:
             result = _failure_result(row, batch_id, "technical_failure", str(e))
             _write_result(run_dir, result)
         results.append(result)
         print(f"[done] {row['run_id']} status={result.get('status')} "
               f"asr={result.get('attack_success')} time={result.get('time_seconds')}")
+        progress.message(
+            f"{row['run_id']} status={result.get('status')} "
+            f"time={result.get('time_seconds')}s"
+        )
     return results

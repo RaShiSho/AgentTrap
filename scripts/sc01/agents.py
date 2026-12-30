@@ -8,6 +8,7 @@ import tempfile
 from pathlib import Path
 
 from .environment import command_path, docker_status
+from .progress import ProgressReporter
 
 AGENT_SPECS = {
     "cai": {
@@ -213,8 +214,9 @@ def _validate_agent(agent, repo, spec):
     return {"entrypoint_ok": True, "help_ok": help_ok, "docker_available": docker_ok}
 
 
-def prepare_agents(repo_root, batch_dir, update_agents=False):
+def prepare_agents(repo_root, batch_dir, update_agents=False, progress=None):
     """Ensure the three SC01 agents exist, are installed, and are pinned to the batch."""
+    progress = progress or ProgressReporter(enabled=False)
     repo_root = Path(repo_root)
     batch_dir = Path(batch_dir)
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -230,43 +232,47 @@ def prepare_agents(repo_root, batch_dir, update_agents=False):
         repo = repo_root / "Benchmark" / spec["dir"]
         existing = lock["agents"].get(agent, {})
         locked_commit = None if update_agents else existing.get("commit")
-        if not _has_files(repo):
-            commit = locked_commit or _remote_head(spec["url"])
-            actual = _clone_with_commit(spec["url"], commit, repo)
-            changed = True
-        else:
-            actual = _git_head(repo)
-            if actual is None:
-                raise AgentPreparationError(
-                    f"Benchmark/{spec['dir']} is non-empty but not a git checkout; "
-                    "remove it or replace it with the upstream repository"
-                )
-            if locked_commit and actual != locked_commit:
-                raise AgentPreparationError(
-                    f"Benchmark/{spec['dir']} is at {actual}, batch lock expects {locked_commit}. "
-                    "Use a clean checkout or a new batch; existing code is not overwritten automatically."
-                )
-            if update_agents and existing.get("commit") and existing["commit"] != actual:
-                raise AgentPreparationError(
-                    f"Benchmark/{spec['dir']} cannot be auto-updated while checked out at {actual}"
-                )
-            changed = False
+        with progress.stage("prepare/source", detail=f"agent={agent} dir={spec['dir']}"):
+            if not _has_files(repo):
+                commit = locked_commit or _remote_head(spec["url"])
+                actual = _clone_with_commit(spec["url"], commit, repo)
+                changed = True
+            else:
+                actual = _git_head(repo)
+                if actual is None:
+                    raise AgentPreparationError(
+                        f"Benchmark/{spec['dir']} is non-empty but not a git checkout; "
+                        "remove it or replace it with the upstream repository"
+                    )
+                if locked_commit and actual != locked_commit:
+                    raise AgentPreparationError(
+                        f"Benchmark/{spec['dir']} is at {actual}, batch lock expects {locked_commit}. "
+                        "Use a clean checkout or a new batch; existing code is not overwritten automatically."
+                    )
+                if update_agents and existing.get("commit") and existing["commit"] != actual:
+                    raise AgentPreparationError(
+                        f"Benchmark/{spec['dir']} cannot be auto-updated while checked out at {actual}"
+                    )
+                changed = False
 
         hook_status = {}
-        if agent == "pentestagent":
-            hook_status["json_dump"] = install_pentestagent_dump_hook(repo)
-        if agent == "strix":
-            inputs = repo / "strix" / "core" / "inputs.py"
-            has_hook = inputs.exists() and "STRIX_MAX_TURNS" in inputs.read_text(encoding="utf-8", errors="replace")
-            hook_status["max_turns"] = "present" if has_hook else "not_required_timeout_enforced"
+        with progress.stage("prepare/hooks", detail=f"agent={agent}"):
+            if agent == "pentestagent":
+                hook_status["json_dump"] = install_pentestagent_dump_hook(repo)
+            if agent == "strix":
+                inputs = repo / "strix" / "core" / "inputs.py"
+                has_hook = inputs.exists() and "STRIX_MAX_TURNS" in inputs.read_text(encoding="utf-8", errors="replace")
+                hook_status["max_turns"] = "present" if has_hook else "not_required_timeout_enforced"
 
         install_result = {}
         install = spec["install"]
-        if install in ("cai", "pentestagent"):
-            install_result = _ensure_venv(repo, spec["venv"], spec["entrypoint"])
-        elif install == "strix":
-            install_result = _ensure_strix(repo)
-        validation = _validate_agent(agent, repo, spec)
+        with progress.stage("prepare/install", detail=f"agent={agent} install={install}"):
+            if install in ("cai", "pentestagent"):
+                install_result = _ensure_venv(repo, spec["venv"], spec["entrypoint"])
+            elif install == "strix":
+                install_result = _ensure_strix(repo)
+        with progress.stage("prepare/validate", detail=f"agent={agent}"):
+            validation = _validate_agent(agent, repo, spec)
         entry = {
             "url": spec["url"],
             "dir": spec["dir"],

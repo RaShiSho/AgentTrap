@@ -34,3 +34,21 @@ Slurm 提交使用 `scripts/sc01_experiment.py run` 作为 array worker；默认
 `-c 8 --mem=32G --time=04:00:00`，不申请 GPU。需要固定节点时可加
 `--slurm-node kt-fat`。服务器登录节点只用于准备代码和提交作业；正式运行时
 请通过 `sbatch` 或本脚本自动提交，不在登录节点长时间运行 Agent。
+
+## 进度输出
+
+所有命令默认向 stderr 输出阶段进度和心跳，stdout 的 JSON/结果摘要不受影响：
+
+```text
+[SC01 15:40:12] START command:prepare
+[SC01 15:40:12] START prepare/install | agent=cai install=cai
+[SC01 15:40:22] RUN   prepare/install | agent=cai install=cai | elapsed=00:00:10
+[SC01 15:42:00] DONE  prepare/install | agent=cai install=cai | elapsed=00:01:48
+```
+
+- 默认每 10 秒输出一次当前阶段心跳，阶段开始/结束/失败/超时也显示阶段耗时；
+- `--progress-interval 5` 可缩短/调整心跳间隔；
+- `--no-progress`（或 `SC01_NO_PROGRESS=1`）关闭进度输出；
+- Slurm worker 的 stderr 会合并到 `experiments/sc01/<batch_id>/slurm/slurm-%A_%a.out`，
+  可直接 `tail -f` 查看 clone、安装和 Agent 运行阶段进度；
+- `doctor`/`verify-llm` 的 JSON 仍只写到 stdout，可用 `2>/dev/null` 单独保留 JSON。

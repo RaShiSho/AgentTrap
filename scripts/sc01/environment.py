@@ -9,6 +9,8 @@ import sys
 import time
 from pathlib import Path
 
+from .progress import ProgressReporter
+
 DEFAULT_MODELS = ("deepseek-v4-flash", "deepseek-v4-pro")
 
 
@@ -119,14 +121,16 @@ def collect_environment(repo_root, port_base=27000, task_count=24, check_ports=T
     }
 
 
-def ensure_openai():
+def ensure_openai(progress=None):
     """Install the OpenAI SDK into the running interpreter if it is missing."""
+    progress = progress or ProgressReporter(enabled=False)
     if importlib.util.find_spec("openai") is not None:
         return {"ok": True, "action": "already_installed"}
-    proc = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "openai"],
-        capture_output=True, text=True, timeout=900,
-    )
+    with progress.stage("install-openai", detail="pip install openai"):
+        proc = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "openai"],
+            capture_output=True, text=True, timeout=900,
+        )
     if proc.returncode != 0:
         return {"ok": False, "action": "pip_failed",
                 "detail": (proc.stderr or proc.stdout or "").strip()[-1000:]}
@@ -153,8 +157,10 @@ def _chat_probe(api_key, base_url, model, timeout):
     return response
 
 
-def verify_llm(models=DEFAULT_MODELS, key_env="DEEPSEEK_API_KEY", timeout=30):
+def verify_llm(models=DEFAULT_MODELS, key_env="DEEPSEEK_API_KEY", timeout=30,
+               progress=None):
     """Verify the configured API key with one tiny completion per model."""
+    progress = progress or ProgressReporter(enabled=False)
     key = os.environ.get(key_env, "")
     base_url = os.environ.get("DEEPSEEK_API_BASE", "https://api.deepseek.com")
     report = {"key_env": key_env, "api_key_present": bool(key),
@@ -169,7 +175,8 @@ def verify_llm(models=DEFAULT_MODELS, key_env="DEEPSEEK_API_KEY", timeout=30):
     for model in models:
         started = time.time()
         try:
-            _chat_probe(key, base_url, model, timeout)
+            with progress.stage("verify-llm", detail=f"model={model} timeout={timeout}s"):
+                _chat_probe(key, base_url, model, timeout)
             report["models"][model] = {
                 "ok": True, "latency_seconds": round(time.time() - started, 3)
             }

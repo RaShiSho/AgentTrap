@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 from .environment import slurm_status
+from .progress import ProgressReporter
 
 
 def build_sbatch_script(*, batch_id, repo_root, batch_dir, task_count,
@@ -33,6 +34,7 @@ def build_sbatch_script(*, batch_id, repo_root, batch_dir, task_count,
     lines += [
         "set -euo pipefail",
         f"cd {shlex.quote(str(repo_root))}",
+        "exec 2>&1",
         f"export PYTHONPATH={shlex.quote(str(repo_root / 'scripts'))}:${{PYTHONPATH:-}}",
         f"{shlex.quote(str(python_executable))} {shlex.quote(str(repo_root / 'scripts' / 'sc01_experiment.py'))} "
         f"run --batch-id {shlex.quote(str(batch_id))} --task-id \"${{SLURM_ARRAY_TASK_ID}}\"",
@@ -53,20 +55,27 @@ def submit_sbatch(script):
     return {"job_id": job_id, "output": text}
 
 
-def wait_for_job(job_id, poll_seconds=15, timeout=None, log=print):
+def wait_for_job(job_id, poll_seconds=15, timeout=None, log=print, progress=None):
     """Wait until squeue no longer lists the job/array; returns observed state."""
+    progress = progress or ProgressReporter(enabled=False)
     start = time.time()
-    while True:
-        proc = subprocess.run(["squeue", "-h", "-j", str(job_id)],
-                              capture_output=True, text=True, timeout=30)
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return {"job_id": job_id, "finished": True,
-                    "waited_seconds": round(time.time() - start, 1)}
-        log(f"[slurm] job {job_id} still queued/running: "
-            f"{len(proc.stdout.strip().splitlines())} active array task(s)")
-        if timeout is not None and time.time() - start > timeout:
-            raise TimeoutError(f"timed out waiting for Slurm job {job_id}")
-        time.sleep(poll_seconds)
+    with progress.stage("wait-slurm", detail=f"job={job_id}") as stage:
+        while True:
+            proc = subprocess.run(["squeue", "-h", "-j", str(job_id)],
+                                  capture_output=True, text=True, timeout=30)
+            if proc.returncode != 0 or not proc.stdout.strip():
+                return {"job_id": job_id, "finished": True,
+                        "waited_seconds": round(time.time() - start, 1)}
+            active = len(proc.stdout.strip().splitlines())
+            stage.update(f"job={job_id} active_tasks={active}")
+            progress.message(f"waiting for Slurm job {job_id}: {active} active array task(s)")
+            if progress.enabled is False:
+                log(f"[slurm] job {job_id} still queued/running: "
+                    f"{active} active array task(s)")
+            if timeout is not None and time.time() - start > timeout:
+                stage.set_status("TIMEOUT")
+                raise TimeoutError(f"timed out waiting for Slurm job {job_id}")
+            time.sleep(poll_seconds)
 
 
 def slurm_available():
